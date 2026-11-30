@@ -92,9 +92,6 @@ final class ServiceAccountCredentials extends GoogleCredentials
   /// if available.
   final String? projectId;
 
-  /// The quota project ID associated with the service account, if available.
-  final String? quotaProjectId;
-
   /// The OAuth2 token endpoint URI.
   ///
   /// Used to construct access tokens in the default universe domain but unused
@@ -117,7 +114,7 @@ final class ServiceAccountCredentials extends GoogleCredentials
     required this.clientId,
     required this.privateKeyId,
     required this.projectId,
-    required this.quotaProjectId,
+    required super.quotaProjectId,
     required this.tokenUri,
     required Iterable<String> scopes,
     required FutureOr<http.Client> Function() clientFactory,
@@ -133,6 +130,9 @@ final class ServiceAccountCredentials extends GoogleCredentials
   /// be empty. If omitted, `https://www.googleapis.com/auth/cloud-platform` is
   /// requested.
   ///
+  /// If [quotaProjectId] is provided and non-empty, it overrides any
+  /// `quota_project_id` field in the file.
+  ///
   /// If provided, [clientFactory] is called to create the [http.Client]s used
   /// to make requests. Each client it returns is closed after use, so it must
   /// return a new client on every call.
@@ -142,12 +142,14 @@ final class ServiceAccountCredentials extends GoogleCredentials
   static Future<ServiceAccountCredentials> fromServiceAccountFile(
     String path, {
     Iterable<String>? scopes,
+    String? quotaProjectId,
     FutureOr<http.Client> Function()? clientFactory,
   }) async {
     final contents = await readCredentialFileAsString(path);
     return fromServiceAccountString(
       contents,
       scopes: scopes,
+      quotaProjectId: quotaProjectId,
       clientFactory: clientFactory,
     );
   }
@@ -159,12 +161,16 @@ final class ServiceAccountCredentials extends GoogleCredentials
   /// be empty. If omitted, `https://www.googleapis.com/auth/cloud-platform` is
   /// requested.
   ///
+  /// If [quotaProjectId] is provided and non-empty, it overrides any
+  /// `quota_project_id` field in [info].
+  ///
   /// If provided, [clientFactory] is called to create the [http.Client]s used
   /// to make requests. Each client it returns is closed after use, so it must
   /// return a new client on every call.
   static Future<ServiceAccountCredentials> fromServiceAccountInfo(
     Map<String, dynamic> info, {
     Iterable<String>? scopes,
+    String? quotaProjectId,
     FutureOr<http.Client> Function()? clientFactory,
   }) async {
     final type = info['type'];
@@ -179,7 +185,11 @@ final class ServiceAccountCredentials extends GoogleCredentials
     final privateKeyId = optionalString(info, 'private_key_id');
     final clientId = optionalString(info, 'client_id');
     final projectId = optionalString(info, 'project_id');
-    final quotaProjectId = optionalString(info, 'quota_project_id');
+    final jsonQuotaProjectId = optionalString(info, 'quota_project_id');
+    final resolvedQuotaProjectId =
+        quotaProjectId != null && quotaProjectId.isNotEmpty
+        ? quotaProjectId
+        : jsonQuotaProjectId;
     final universeDomain =
         optionalString(info, 'universe_domain') ??
         Credentials.defaultUniverseDomain;
@@ -197,7 +207,7 @@ final class ServiceAccountCredentials extends GoogleCredentials
       privateKeyId: privateKeyId,
       clientId: clientId,
       projectId: projectId,
-      quotaProjectId: quotaProjectId,
+      quotaProjectId: resolvedQuotaProjectId,
       tokenUri: tokenUri,
       universeDomain: universeDomain,
       scopes: scopes,
@@ -212,16 +222,21 @@ final class ServiceAccountCredentials extends GoogleCredentials
   /// be empty. If omitted, `https://www.googleapis.com/auth/cloud-platform` is
   /// requested.
   ///
+  /// If [quotaProjectId] is provided and non-empty, it overrides any
+  /// `quota_project_id` field in [jsonString].
+  ///
   /// If provided, [clientFactory] is called to create the [http.Client]s used
   /// to make requests. Each client it returns is closed after use, so it must
   /// return a new client on every call.
   static Future<ServiceAccountCredentials> fromServiceAccountString(
     String jsonString, {
     Iterable<String>? scopes,
+    String? quotaProjectId,
     FutureOr<http.Client> Function()? clientFactory,
   }) => fromServiceAccountInfo(
     decodeJsonObject(jsonString),
     scopes: scopes,
+    quotaProjectId: quotaProjectId,
     clientFactory: clientFactory,
   );
 

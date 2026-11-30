@@ -819,6 +819,96 @@ void main() async {
       );
 
       test(
+        'sends x-goog-user-project header when quotaProjectId is set',
+        () async {
+          final expectedMessage = utf8.encode('Hello, Quota!');
+          final mockSignatureBytes = Uint8List.fromList([1, 2, 3, 4]);
+          String? receivedQuotaProject;
+
+          final mockClient = MockClient((request) async {
+            if (request.url.path.endsWith('/token')) {
+              return http.Response(
+                jsonEncode({
+                  'access_token': 'token-123',
+                  'expires_in': 3600,
+                  'token_type': 'Bearer',
+                }),
+                200,
+              );
+            }
+
+            if (request.url.path.endsWith(':signBlob')) {
+              receivedQuotaProject = request.headers['x-goog-user-project'];
+              return http.Response(
+                jsonEncode({
+                  'keyId': 'key-123',
+                  'signedBlob': base64.encode(mockSignatureBytes),
+                }),
+                200,
+              );
+            }
+
+            return http.Response('Not found', 404);
+          });
+
+          final creds = await ComputeEngineCredentials.create(
+            clientFactory: () => mockClient,
+            clientEmail: 'sa@test.iam.gserviceaccount.com',
+            metadataHost: 'test-metadata',
+            quotaProjectId: 'billing-project',
+          );
+
+          final signature = await creds.sign(expectedMessage);
+          expect(signature, equals(mockSignatureBytes));
+          expect(receivedQuotaProject, 'billing-project');
+        },
+      );
+
+      test(
+        'omits x-goog-user-project header when quotaProjectId is null',
+        () async {
+          final expectedMessage = utf8.encode('Hello, No Quota!');
+          final mockSignatureBytes = Uint8List.fromList([5, 6, 7]);
+          Map<String, String>? receivedHeaders;
+
+          final mockClient = MockClient((request) async {
+            if (request.url.path.endsWith('/token')) {
+              return http.Response(
+                jsonEncode({
+                  'access_token': 'token-123',
+                  'expires_in': 3600,
+                  'token_type': 'Bearer',
+                }),
+                200,
+              );
+            }
+
+            if (request.url.path.endsWith(':signBlob')) {
+              receivedHeaders = request.headers;
+              return http.Response(
+                jsonEncode({
+                  'keyId': 'key-123',
+                  'signedBlob': base64.encode(mockSignatureBytes),
+                }),
+                200,
+              );
+            }
+
+            return http.Response('Not found', 404);
+          });
+
+          final creds = await ComputeEngineCredentials.create(
+            clientFactory: () => mockClient,
+            clientEmail: 'sa@test.iam.gserviceaccount.com',
+            metadataHost: 'test-metadata',
+          );
+
+          await creds.sign(expectedMessage);
+          expect(receivedHeaders, isNot(contains('x-goog-user-project')));
+        },
+      );
+
+      test(
         'signs message using ComputeEngineCredentials',
         tags: ['google-cloud'],
         skip: isOnGce ? null : 'Not running on Google Compute Engine',
@@ -835,6 +925,64 @@ void main() async {
           expect(signature.length, greaterThan(64));
         },
       );
+    });
+
+    group('quotaProjectId and requestMetadata', () {
+      test('create sets quotaProjectId and normalizes empty to null', () async {
+        final withQuota = await ComputeEngineCredentials.create(
+          clientEmail: 'sa@test.iam.gserviceaccount.com',
+          universeDomain: 'googleapis.com',
+          metadataHost: 'test-metadata',
+          quotaProjectId: 'quota-project',
+        );
+        expect(withQuota.quotaProjectId, 'quota-project');
+
+        final emptyQuota = await ComputeEngineCredentials.create(
+          clientEmail: 'sa@test.iam.gserviceaccount.com',
+          universeDomain: 'googleapis.com',
+          metadataHost: 'test-metadata',
+          quotaProjectId: '',
+        );
+        expect(emptyQuota.quotaProjectId, isNull);
+      });
+
+      test('requestMetadata includes and omits x-goog-user-project', () async {
+        final mockClient = MockClient((request) async {
+          if (request.url.path.endsWith('/token')) {
+            return http.Response(
+              jsonEncode({
+                'access_token': 'gce-token',
+                'expires_in': 3600,
+                'token_type': 'Bearer',
+              }),
+              200,
+            );
+          }
+          return http.Response('Not found', 404);
+        });
+
+        final withoutQuota = await ComputeEngineCredentials.create(
+          clientFactory: () => mockClient,
+          clientEmail: 'sa@test.iam.gserviceaccount.com',
+          universeDomain: 'googleapis.com',
+          metadataHost: 'test-metadata',
+        );
+        expect(await withoutQuota.requestMetadata(), {
+          'authorization': ['Bearer gce-token'],
+        });
+
+        final withQuota = await ComputeEngineCredentials.create(
+          clientFactory: () => mockClient,
+          clientEmail: 'sa@test.iam.gserviceaccount.com',
+          universeDomain: 'googleapis.com',
+          metadataHost: 'test-metadata',
+          quotaProjectId: 'quota-project',
+        );
+        expect(await withQuota.requestMetadata(), {
+          'authorization': ['Bearer gce-token'],
+          'x-goog-user-project': ['quota-project'],
+        });
+      });
     });
   });
 }

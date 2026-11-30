@@ -28,6 +28,7 @@ import 'google_credentials.dart';
 /// requests for the required `Metadata-Flavor` header).
 Future<GoogleCredentials> defaultCredentials({
   FutureOr<http.Client> Function()? clientFactory,
+  String? quotaProjectId,
 }) async {
   throw CredentialException(
     'Application Default Credentials are not supported on the web.',

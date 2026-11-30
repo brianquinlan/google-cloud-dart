@@ -8,3 +8,7 @@
   `gcloud auth application-default login`, using `UserCredentials`.
   `defaultCredentials` returns `UserCredentials` for `authorized_user`
   credential files.
+* Support for setting `x-goog-user-project` in `requestMetadata` via
+  `GoogleCredentials.quotaProjectId`, the `quotaProjectId` parameter on
+  credential factories, and the `GOOGLE_CLOUD_QUOTA_PROJECT` environment
+  variable in `defaultCredentials`.

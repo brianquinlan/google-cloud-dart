@@ -23,10 +23,25 @@ import 'oauth2_credentials.dart';
 /// Credentials used to authorize calls to
 /// [Google APIs using OAuth 2.0](https://developers.google.com/identity/protocols/oauth2).
 abstract base class GoogleCredentials extends OAuth2Credentials {
+  /// The quota project ID associated with these credentials, if available.
+  ///
+  /// When set, `x-goog-user-project` is included in [requestMetadata].
+  ///
+  /// See [How quota projects work](https://cloud.google.com/docs/quotas/quota-project).
+  final String? quotaProjectId;
+
   const GoogleCredentials({
     super.universeDomain = Credentials.defaultUniverseDomain,
-  });
+    String? quotaProjectId,
+  }) : quotaProjectId = quotaProjectId == '' ? null : quotaProjectId;
 
-  // TODO(https://github.com/googleapis/google-cloud-dart/issues/392):
-  // implement a mechanism to insert `x-goog-user-project`.
+  @override
+  Future<Map<String, List<String>>> requestMetadata({
+    Uri? uri,
+    bool forceRefresh = false,
+  }) async => {
+    ...await super.requestMetadata(uri: uri, forceRefresh: forceRefresh),
+    if (quotaProjectId case final quotaProject? when quotaProject.isNotEmpty)
+      'x-goog-user-project': [quotaProject],
+  };
 }

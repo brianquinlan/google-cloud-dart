@@ -171,6 +171,44 @@ void main() {
         );
       });
 
+      test('throws on non-string quota_project_id even when quotaProjectId '
+          'parameter is provided', () {
+        expect(
+          () => UserCredentials.fromAuthorizedUserInfo({
+            ..._minimumUserInfo,
+            'quota_project_id': 12345,
+          }, quotaProjectId: 'override-project'),
+          throwsFormatException,
+        );
+      });
+
+      test('quotaProjectId parameter overrides quota_project_id in info', () {
+        final creds = UserCredentials.fromAuthorizedUserInfo({
+          ..._minimumUserInfo,
+          'quota_project_id': 'json-project',
+        }, quotaProjectId: 'override-project');
+
+        expect(creds.quotaProjectId, 'override-project');
+      });
+
+      test('empty quotaProjectId parameter falls back to info', () {
+        final creds = UserCredentials.fromAuthorizedUserInfo({
+          ..._minimumUserInfo,
+          'quota_project_id': 'json-project',
+        }, quotaProjectId: '');
+
+        expect(creds.quotaProjectId, 'json-project');
+      });
+
+      test('accepts empty quota_project_id', () {
+        final creds = UserCredentials.fromAuthorizedUserInfo({
+          ..._minimumUserInfo,
+          'quota_project_id': '',
+        });
+
+        expect(creds.quotaProjectId, isNull);
+      });
+
       test('throws on non-string universe_domain', () {
         expect(
           () => UserCredentials.fromAuthorizedUserInfo({
@@ -219,6 +257,15 @@ void main() {
             'test-client-id.apps.googleusercontent.com',
           ),
         );
+      });
+
+      test('quotaProjectId overrides quota_project_id in string', () {
+        final creds = UserCredentials.fromAuthorizedUserString(
+          jsonEncode({..._minimumUserInfo, 'quota_project_id': 'json-project'}),
+          quotaProjectId: 'override-project',
+        );
+
+        expect(creds.quotaProjectId, 'override-project');
       });
 
       test('throws on invalid JSON', () {
@@ -275,6 +322,20 @@ void main() {
         );
       }, testOn: 'vm');
 
+      test('quotaProjectId overrides quota_project_id in file', () async {
+        final tempFilePath = await writeTempFile(
+          'application_default_credentials.json',
+          jsonEncode({..._minimumUserInfo, 'quota_project_id': 'file-project'}),
+        );
+
+        final creds = await UserCredentials.fromAuthorizedUserFile(
+          tempFilePath,
+          quotaProjectId: 'override-project',
+        );
+
+        expect(creds.quotaProjectId, 'override-project');
+      }, testOn: 'vm');
+
       test(
         'throws CredentialException when file cannot be read or on browser',
         () async {
@@ -286,6 +347,33 @@ void main() {
           );
         },
       );
+    });
+
+    group('requestMetadata', () {
+      test('includes x-goog-user-project when quotaProjectId is set', () async {
+        final requests = <http.Request>[];
+        final creds = UserCredentials.fromAuthorizedUserInfo({
+          ..._minimumUserInfo,
+          'quota_project_id': 'quota-project',
+        }, clientFactory: _recordingClientFactory(requests));
+
+        expect(await creds.requestMetadata(), {
+          'authorization': ['Bearer accessToken'],
+          'x-goog-user-project': ['quota-project'],
+        });
+      });
+
+      test('omits x-goog-user-project when quotaProjectId is null', () async {
+        final requests = <http.Request>[];
+        final creds = UserCredentials.fromAuthorizedUserInfo(
+          _minimumUserInfo,
+          clientFactory: _recordingClientFactory(requests),
+        );
+
+        expect(await creds.requestMetadata(), {
+          'authorization': ['Bearer accessToken'],
+        });
+      });
     });
   });
 }

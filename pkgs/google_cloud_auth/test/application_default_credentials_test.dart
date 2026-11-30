@@ -598,6 +598,247 @@ void main() {
     );
   });
 
+  group('quota project resolution', () {
+    const userInfo = {
+      'type': 'authorized_user',
+      'client_id': 'test-client-id.apps.googleusercontent.com',
+      'client_secret': 'test-client-secret',
+      'refresh_token': 'test-refresh-token',
+      'quota_project_id': 'json-quota-project',
+    };
+
+    MockClient tokenMockClient(String token) => MockClient(
+      (request) async => http.Response(
+        jsonEncode({
+          'access_token': token,
+          'expires_in': 3600,
+          'token_type': 'Bearer',
+        }),
+        200,
+      ),
+    );
+
+    test(
+      'GOOGLE_CLOUD_QUOTA_PROJECT overrides quota_project_id in user JSON',
+      () async {
+        final userFile = File('${tempDir.path}/user_creds.json');
+        await userFile.writeAsString(jsonEncode(userInfo));
+
+        final credentials = await internalDefaultCredentials(
+          clientFactory: () => tokenMockClient('user-token'),
+          readEnvironment: (name) => switch (name) {
+            'GOOGLE_APPLICATION_CREDENTIALS' => userFile.path,
+            'GOOGLE_CLOUD_QUOTA_PROJECT' => 'env-quota-project',
+            _ => null,
+          },
+        );
+
+        expect(credentials, isA<UserCredentials>());
+        expect(credentials.quotaProjectId, 'env-quota-project');
+        expect(await credentials.requestMetadata(), {
+          'authorization': ['Bearer user-token'],
+          'x-goog-user-project': ['env-quota-project'],
+        });
+      },
+    );
+
+    test('GOOGLE_CLOUD_QUOTA_PROJECT overrides quota_project_id in well-known '
+        'file', () async {
+      final userFile = File(
+        '${tempDir.path}/application_default_credentials.json',
+      );
+      await userFile.writeAsString(jsonEncode(userInfo));
+
+      final credentials = await internalDefaultCredentials(
+        readEnvironment: (name) => switch (name) {
+          'GOOGLE_CLOUD_QUOTA_PROJECT' => '  env-quota-project  ',
+          _ => null,
+        },
+        wellKnownFilePath: userFile.path,
+      );
+
+      expect(credentials, isA<UserCredentials>());
+      expect(credentials.quotaProjectId, 'env-quota-project');
+    });
+
+    test(
+      'whitespace-only GOOGLE_CLOUD_QUOTA_PROJECT falls back to JSON value',
+      () async {
+        final userFile = File('${tempDir.path}/user_creds.json');
+        await userFile.writeAsString(jsonEncode(userInfo));
+
+        final credentials = await internalDefaultCredentials(
+          readEnvironment: (name) => switch (name) {
+            'GOOGLE_APPLICATION_CREDENTIALS' => userFile.path,
+            'GOOGLE_CLOUD_QUOTA_PROJECT' => '   ',
+            _ => null,
+          },
+        );
+
+        expect(credentials.quotaProjectId, 'json-quota-project');
+      },
+    );
+
+    test(
+      'explicit quotaProjectId overrides GOOGLE_CLOUD_QUOTA_PROJECT and JSON',
+      () async {
+        final userFile = File('${tempDir.path}/user_creds.json');
+        await userFile.writeAsString(jsonEncode(userInfo));
+
+        final credentials = await internalDefaultCredentials(
+          quotaProjectId: 'explicit-quota-project',
+          readEnvironment: (name) => switch (name) {
+            'GOOGLE_APPLICATION_CREDENTIALS' => userFile.path,
+            'GOOGLE_CLOUD_QUOTA_PROJECT' => 'env-quota-project',
+            _ => null,
+          },
+        );
+
+        expect(credentials.quotaProjectId, 'explicit-quota-project');
+      },
+    );
+
+    test(
+      'empty quotaProjectId parameter falls back to GOOGLE_CLOUD_QUOTA_PROJECT',
+      () async {
+        final userFile = File('${tempDir.path}/user_creds.json');
+        await userFile.writeAsString(jsonEncode(userInfo));
+
+        final credentials = await internalDefaultCredentials(
+          quotaProjectId: '',
+          readEnvironment: (name) => switch (name) {
+            'GOOGLE_APPLICATION_CREDENTIALS' => userFile.path,
+            'GOOGLE_CLOUD_QUOTA_PROJECT' => 'env-quota-project',
+            _ => null,
+          },
+        );
+
+        expect(credentials.quotaProjectId, 'env-quota-project');
+      },
+    );
+
+    test(
+      'GOOGLE_CLOUD_QUOTA_PROJECT overrides service account quota_project_id',
+      () async {
+        final saFile = File('${tempDir.path}/service_account.json');
+        await saFile.writeAsString(
+          jsonEncode({
+            'type': 'service_account',
+            'project_id': 'sa-project',
+            'private_key': testPrivateKey,
+            'client_email': 'sa@project.iam.gserviceaccount.com',
+            'quota_project_id': 'json-quota-project',
+          }),
+        );
+
+        final credentials = await internalDefaultCredentials(
+          clientFactory: () => tokenMockClient('sa-token'),
+          readEnvironment: (name) => switch (name) {
+            'GOOGLE_APPLICATION_CREDENTIALS' => saFile.path,
+            'GOOGLE_CLOUD_QUOTA_PROJECT' => 'env-quota-project',
+            _ => null,
+          },
+        );
+
+        expect(credentials, isA<ServiceAccountCredentials>());
+        expect(credentials.quotaProjectId, 'env-quota-project');
+        expect(await credentials.requestMetadata(), {
+          'authorization': ['Bearer sa-token'],
+          'x-goog-user-project': ['env-quota-project'],
+        });
+      },
+      skip: canUseWebCrypto ? null : 'Requires Dart 3.13 or later',
+    );
+
+    test('GOOGLE_CLOUD_QUOTA_PROJECT sets quotaProjectId on '
+        'ComputeEngineCredentials', () async {
+      final mockClient = MockClient(
+        (request) async => switch (request.url.path) {
+          '/computeMetadata/v1/' => http.Response(
+            'ok',
+            200,
+            headers: {'metadata-flavor': 'Google'},
+          ),
+          '/computeMetadata/v1/instance/service-accounts/default/email' =>
+            http.Response(
+              'gce-sa@project.iam.gserviceaccount.com',
+              200,
+              headers: {'metadata-flavor': 'Google'},
+            ),
+          '/computeMetadata/v1/universe/universe-domain' => http.Response(
+            'googleapis.com',
+            200,
+            headers: {'metadata-flavor': 'Google'},
+          ),
+          '/computeMetadata/v1/instance/service-accounts/default/token' =>
+            http.Response(
+              jsonEncode({
+                'access_token': 'gce-token',
+                'expires_in': 3600,
+                'token_type': 'Bearer',
+              }),
+              200,
+            ),
+          _ => http.Response('Not found', 404),
+        },
+      );
+
+      final credentials = await internalDefaultCredentials(
+        clientFactory: () => mockClient,
+        readEnvironment: (name) => switch (name) {
+          'GOOGLE_CLOUD_QUOTA_PROJECT' => 'env-quota-project',
+          _ => null,
+        },
+        wellKnownFilePath: '${tempDir.path}/non_existent.json',
+      );
+
+      expect(credentials, isA<ComputeEngineCredentials>());
+      expect(credentials.quotaProjectId, 'env-quota-project');
+      expect(await credentials.requestMetadata(), {
+        'authorization': ['Bearer gce-token'],
+        'x-goog-user-project': ['env-quota-project'],
+      });
+    });
+
+    test('explicit quotaProjectId overrides GOOGLE_CLOUD_QUOTA_PROJECT on '
+        'ComputeEngineCredentials', () async {
+      final mockClient = MockClient(
+        (request) async => switch (request.url.path) {
+          '/computeMetadata/v1/' => http.Response(
+            'ok',
+            200,
+            headers: {'metadata-flavor': 'Google'},
+          ),
+          '/computeMetadata/v1/instance/service-accounts/default/email' =>
+            http.Response(
+              'gce-sa@project.iam.gserviceaccount.com',
+              200,
+              headers: {'metadata-flavor': 'Google'},
+            ),
+          '/computeMetadata/v1/universe/universe-domain' => http.Response(
+            'googleapis.com',
+            200,
+            headers: {'metadata-flavor': 'Google'},
+          ),
+          _ => http.Response('Not found', 404),
+        },
+      );
+
+      final credentials = await internalDefaultCredentials(
+        clientFactory: () => mockClient,
+        quotaProjectId: 'explicit-quota-project',
+        readEnvironment: (name) => switch (name) {
+          'GOOGLE_CLOUD_QUOTA_PROJECT' => 'env-quota-project',
+          _ => null,
+        },
+        wellKnownFilePath: '${tempDir.path}/non_existent.json',
+      );
+
+      expect(credentials, isA<ComputeEngineCredentials>());
+      expect(credentials.quotaProjectId, 'explicit-quota-project');
+    });
+  });
+
   group('getWellKnownCredentialsPath', () {
     group('POSIX', () {
       test('returns CLOUDSDK_CONFIG path when set', () {

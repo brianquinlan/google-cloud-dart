@@ -147,6 +147,7 @@ final class ComputeEngineCredentials extends GoogleCredentials
   ComputeEngineCredentials._({
     required this.clientEmail,
     required super.universeDomain,
+    super.quotaProjectId,
     required this.metadataHost,
     required FutureOr<http.Client> Function() clientFactory,
   }) : _clientFactory = clientFactory;
@@ -168,6 +169,7 @@ final class ComputeEngineCredentials extends GoogleCredentials
     String? clientEmail,
     String? universeDomain,
     String? metadataHost,
+    String? quotaProjectId,
   }) async {
     final host =
         metadataHost ??
@@ -261,6 +263,7 @@ final class ComputeEngineCredentials extends GoogleCredentials
     return ComputeEngineCredentials._(
       clientEmail: resolvedEmail,
       universeDomain: resolvedUniverseDomain,
+      quotaProjectId: quotaProjectId,
       metadataHost: host,
       clientFactory: effectiveClientFactory,
     );
@@ -291,9 +294,9 @@ final class ComputeEngineCredentials extends GoogleCredentials
     );
     final requestBody = jsonEncode({'payload': base64.encode(message)});
 
-    String token;
+    Map<String, List<String>> metadata;
     try {
-      token = await accessToken();
+      metadata = await requestMetadata(uri: signBlobUrl);
     } on Exception catch (e, stackTrace) {
       throw SigningException(
         'Failed to obtain access token for signing: $e',
@@ -312,7 +315,8 @@ final class ComputeEngineCredentials extends GoogleCredentials
           response = await client.post(
             signBlobUrl,
             headers: {
-              'Authorization': 'Bearer $token',
+              for (final MapEntry(:key, :value) in metadata.entries)
+                key: value.join(', '),
               'Content-Type': 'application/json',
             },
             body: requestBody,
@@ -346,7 +350,10 @@ final class ComputeEngineCredentials extends GoogleCredentials
         if (response.statusCode == 401 && !refreshedToken) {
           refreshedToken = true;
           try {
-            token = await accessToken(forceRefresh: true);
+            metadata = await requestMetadata(
+              uri: signBlobUrl,
+              forceRefresh: true,
+            );
           } on Exception catch (e, stackTrace) {
             throw SigningException(
               'Failed to refresh access token for signing: $e',

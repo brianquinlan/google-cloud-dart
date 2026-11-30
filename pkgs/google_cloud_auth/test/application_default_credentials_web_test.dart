@@ -21,7 +21,7 @@ import 'package:test/test.dart';
 void main() {
   test('defaultCredentials throws CredentialException on the web', () async {
     await expectLater(
-      defaultCredentials(),
+      defaultCredentials(quotaProjectId: 'test-project'),
       throwsA(
         isA<CredentialException>().having(
           (e) => e.message,

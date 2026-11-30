@@ -38,6 +38,13 @@ String? _readEnvironment(String name) => Platform.environment[name];
 
 /// Provides the Application Default Credential from the environment.
 ///
+/// The quota project ID is resolved in the following order of precedence:
+///
+/// 1. [quotaProjectId], if provided and non-empty.
+/// 2. The `GOOGLE_CLOUD_QUOTA_PROJECT` environment variable, if set and
+///    non-empty.
+/// 3. The `quota_project_id` field from the credentials file, if present.
+///
 /// If provided, [clientFactory] is called to create the [http.Client]s used
 /// to make requests. Each client it returns is closed after use, so it must
 /// return a new client on every call.
@@ -45,16 +52,29 @@ String? _readEnvironment(String name) => Platform.environment[name];
 /// Throws a [CredentialException] if no credentials could be found or loaded.
 Future<GoogleCredentials> defaultCredentials({
   FutureOr<http.Client> Function()? clientFactory,
-}) => internalDefaultCredentials(clientFactory: clientFactory);
+  String? quotaProjectId,
+}) => internalDefaultCredentials(
+  clientFactory: clientFactory,
+  quotaProjectId: quotaProjectId,
+);
 
 /// [defaultCredentials] with some extra parameters for testing.
 @internal
 Future<GoogleCredentials> internalDefaultCredentials({
   FutureOr<http.Client> Function()? clientFactory,
+  String? quotaProjectId,
   @visibleForTesting
   String? Function(String name) readEnvironment = _readEnvironment,
   @visibleForTesting String? wellKnownFilePath,
 }) async {
+  final effectiveQuotaProject =
+      quotaProjectId != null && quotaProjectId.isNotEmpty
+      ? quotaProjectId
+      : switch (readEnvironment('GOOGLE_CLOUD_QUOTA_PROJECT')?.trim()) {
+          final value? when value.isNotEmpty => value,
+          _ => null,
+        };
+
   // Check GOOGLE_APPLICATION_CREDENTIALS
   final envPath = readEnvironment('GOOGLE_APPLICATION_CREDENTIALS')?.trim();
   if (envPath != null && envPath.isNotEmpty) {
@@ -65,7 +85,11 @@ Future<GoogleCredentials> internalDefaultCredentials({
         'file that does not exist: $envPath',
       );
     }
-    return await _loadCredentialsFile(file, clientFactory: clientFactory);
+    return await _loadCredentialsFile(
+      file,
+      quotaProjectId: effectiveQuotaProject,
+      clientFactory: clientFactory,
+    );
   }
 
   // Check well-known credentials file
@@ -74,7 +98,11 @@ Future<GoogleCredentials> internalDefaultCredentials({
   if (adcPath != null) {
     final file = File(adcPath);
     if (await file.exists()) {
-      return await _loadCredentialsFile(file, clientFactory: clientFactory);
+      return await _loadCredentialsFile(
+        file,
+        quotaProjectId: effectiveQuotaProject,
+        clientFactory: clientFactory,
+      );
     }
   }
 
@@ -86,6 +114,7 @@ Future<GoogleCredentials> internalDefaultCredentials({
     return await ComputeEngineCredentials.create(
       clientFactory: clientFactory,
       metadataHost: readEnvironment('GCE_METADATA_HOST')?.trim(),
+      quotaProjectId: effectiveQuotaProject,
     );
   }
 
@@ -98,6 +127,7 @@ Future<GoogleCredentials> internalDefaultCredentials({
 
 Future<GoogleCredentials> _loadCredentialsFile(
   File file, {
+  String? quotaProjectId,
   FutureOr<http.Client> Function()? clientFactory,
 }) async {
   final content = await readCredentialFileAsString(file.path);
@@ -118,6 +148,7 @@ Future<GoogleCredentials> _loadCredentialsFile(
     try {
       return await ServiceAccountCredentials.fromServiceAccountInfo(
         json,
+        quotaProjectId: quotaProjectId,
         clientFactory: clientFactory,
       );
     } on FormatException catch (e, stackTrace) {
@@ -140,6 +171,7 @@ Future<GoogleCredentials> _loadCredentialsFile(
     try {
       return UserCredentials.fromAuthorizedUserInfo(
         json,
+        quotaProjectId: quotaProjectId,
         clientFactory: clientFactory,
       );
     } on FormatException catch (e, stackTrace) {

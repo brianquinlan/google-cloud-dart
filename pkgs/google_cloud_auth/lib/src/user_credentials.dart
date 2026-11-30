@@ -40,9 +40,6 @@ final _tokenUri = Uri.https('oauth2.googleapis.com', '/token');
 /// gcloud auth application-default login
 /// ```
 final class UserCredentials extends GoogleCredentials {
-  /// The quota project ID associated with the credentials, if available.
-  final String? quotaProjectId;
-
   final String _clientId;
   final String _clientSecret;
   final String _refreshToken;
@@ -68,7 +65,7 @@ final class UserCredentials extends GoogleCredentials {
     required String clientId,
     required String clientSecret,
     required String refreshToken,
-    this.quotaProjectId,
+    super.quotaProjectId,
     FutureOr<http.Client> Function()? clientFactory,
   }) : _clientId = clientId,
        _clientSecret = clientSecret,
@@ -82,6 +79,9 @@ final class UserCredentials extends GoogleCredentials {
   /// `type` field must be `authorized_user` and the `universe_domain` field
   /// must be `googleapis.com`. Other fields, such as `token_uri`, are ignored.
   ///
+  /// If [quotaProjectId] is provided and non-empty, it overrides any
+  /// `quota_project_id` field in [info].
+  ///
   /// If provided, [clientFactory] is called to create the [http.Client]s used
   /// to make requests. Each client it returns is closed after use, so it must
   /// return a new client on every call.
@@ -89,6 +89,7 @@ final class UserCredentials extends GoogleCredentials {
   /// Throws a [FormatException] if [info] is not valid.
   factory UserCredentials.fromAuthorizedUserInfo(
     Map<String, dynamic> info, {
+    String? quotaProjectId,
     FutureOr<http.Client> Function()? clientFactory,
   }) {
     if (info['type'] case final type? when type != 'authorized_user') {
@@ -108,11 +109,17 @@ final class UserCredentials extends GoogleCredentials {
       );
     }
 
+    final jsonQuotaProjectId = optionalString(info, 'quota_project_id');
+    final resolvedQuotaProjectId =
+        quotaProjectId != null && quotaProjectId.isNotEmpty
+        ? quotaProjectId
+        : jsonQuotaProjectId;
+
     return UserCredentials._(
       clientId: requiredString(info, 'client_id', _infoDescription),
       clientSecret: requiredString(info, 'client_secret', _infoDescription),
       refreshToken: requiredString(info, 'refresh_token', _infoDescription),
-      quotaProjectId: optionalString(info, 'quota_project_id'),
+      quotaProjectId: resolvedQuotaProjectId,
       clientFactory: clientFactory,
     );
   }
@@ -121,6 +128,9 @@ final class UserCredentials extends GoogleCredentials {
   ///
   /// See [UserCredentials.fromAuthorizedUserInfo] for the supported fields.
   ///
+  /// If [quotaProjectId] is provided and non-empty, it overrides any
+  /// `quota_project_id` field in [jsonString].
+  ///
   /// If provided, [clientFactory] is called to create the [http.Client]s used
   /// to make requests. Each client it returns is closed after use, so it must
   /// return a new client on every call.
@@ -128,9 +138,11 @@ final class UserCredentials extends GoogleCredentials {
   /// Throws a [FormatException] if [jsonString] is not valid.
   factory UserCredentials.fromAuthorizedUserString(
     String jsonString, {
+    String? quotaProjectId,
     FutureOr<http.Client> Function()? clientFactory,
   }) => .fromAuthorizedUserInfo(
     decodeJsonObject(jsonString),
+    quotaProjectId: quotaProjectId,
     clientFactory: clientFactory,
   );
 
@@ -138,6 +150,9 @@ final class UserCredentials extends GoogleCredentials {
   /// such as the one created by `gcloud auth application-default login`.
   ///
   /// See [UserCredentials.fromAuthorizedUserInfo] for the supported fields.
+  ///
+  /// If [quotaProjectId] is provided and non-empty, it overrides any
+  /// `quota_project_id` field in the file.
   ///
   /// If provided, [clientFactory] is called to create the [http.Client]s used
   /// to make requests. Each client it returns is closed after use, so it must
@@ -147,9 +162,11 @@ final class UserCredentials extends GoogleCredentials {
   /// the web, and a [FormatException] if the file contents are not valid.
   static Future<UserCredentials> fromAuthorizedUserFile(
     String path, {
+    String? quotaProjectId,
     FutureOr<http.Client> Function()? clientFactory,
   }) async => .fromAuthorizedUserString(
     await readCredentialFileAsString(path),
+    quotaProjectId: quotaProjectId,
     clientFactory: clientFactory,
   );
 

@@ -800,6 +800,134 @@ void main() {
           },
         );
       });
+
+      group('quotaProjectId and requestMetadata', () {
+        test(
+          'fromServiceAccountInfo quotaProjectId overrides JSON value',
+          () async {
+            final creds =
+                await ServiceAccountCredentials.fromServiceAccountInfo({
+                  ..._minimalInfo,
+                  'quota_project_id': 'json-project',
+                }, quotaProjectId: 'override-project');
+
+            expect(creds.quotaProjectId, 'override-project');
+          },
+        );
+
+        test(
+          'fromServiceAccountInfo throws on non-string quota_project_id even '
+          'when quotaProjectId parameter is provided',
+          () async {
+            await expectLater(
+              ServiceAccountCredentials.fromServiceAccountInfo({
+                ..._minimalInfo,
+                'quota_project_id': 12345,
+              }, quotaProjectId: 'override-project'),
+              throwsFormatException,
+            );
+          },
+        );
+
+        test('fromServiceAccountInfo accepts empty quota_project_id', () async {
+          final creds = await ServiceAccountCredentials.fromServiceAccountInfo({
+            ..._minimalInfo,
+            'quota_project_id': '',
+          });
+
+          expect(creds.quotaProjectId, isNull);
+        });
+
+        test(
+          'fromServiceAccountString forwards quotaProjectId override',
+          () async {
+            final creds =
+                await ServiceAccountCredentials.fromServiceAccountString(
+                  jsonEncode({
+                    ..._minimalInfo,
+                    'quota_project_id': 'json-project',
+                  }),
+                  quotaProjectId: 'override-project',
+                );
+
+            expect(creds.quotaProjectId, 'override-project');
+          },
+        );
+
+        test(
+          'fromServiceAccountFile forwards quotaProjectId override',
+          () async {
+            final tempFilePath = await writeTempFile(
+              'service_account_quota.json',
+              jsonEncode({..._minimalInfo, 'quota_project_id': 'file-project'}),
+            );
+
+            final creds =
+                await ServiceAccountCredentials.fromServiceAccountFile(
+                  tempFilePath,
+                  quotaProjectId: 'override-project',
+                );
+
+            expect(creds.quotaProjectId, 'override-project');
+          },
+          testOn: 'vm',
+        );
+
+        test('fromPkcs8 normalizes empty quotaProjectId to null', () async {
+          final creds = await ServiceAccountCredentials.fromPkcs8(
+            clientEmail: _clientEmail,
+            privateKeyPkcs8: testPrivateKey,
+            quotaProjectId: '',
+          );
+
+          expect(creds.quotaProjectId, isNull);
+        });
+
+        test('requestMetadata includes x-goog-user-project when set', () async {
+          final requests = <http.Request>[];
+          final creds = await ServiceAccountCredentials.fromServiceAccountInfo({
+            ..._minimalInfo,
+            'quota_project_id': 'quota-project',
+          }, clientFactory: _recordingClientFactory(requests));
+
+          expect(await creds.requestMetadata(), {
+            'authorization': ['Bearer access-token-1'],
+            'x-goog-user-project': ['quota-project'],
+          });
+        });
+
+        test(
+          'requestMetadata omits x-goog-user-project when not set',
+          () async {
+            final requests = <http.Request>[];
+            final creds =
+                await ServiceAccountCredentials.fromServiceAccountInfo(
+                  _minimalInfo,
+                  clientFactory: _recordingClientFactory(requests),
+                );
+
+            expect(await creds.requestMetadata(), {
+              'authorization': ['Bearer access-token-1'],
+            });
+          },
+        );
+
+        test(
+          'requestMetadata includes x-goog-user-project in custom universe',
+          () async {
+            final creds =
+                await ServiceAccountCredentials.fromServiceAccountInfo({
+                  ..._minimalInfo,
+                  'universe_domain': 'custom.domain.com',
+                  'quota_project_id': 'quota-project',
+                }, clientFactory: () => fail('Unexpected HTTP request'));
+
+            final metadata = await creds.requestMetadata();
+            expect(metadata['authorization'], [startsWith('Bearer ')]);
+            expect(metadata['x-goog-user-project'], ['quota-project']);
+          },
+        );
+      });
     },
     skip: canUseWebCrypto
         ? null
