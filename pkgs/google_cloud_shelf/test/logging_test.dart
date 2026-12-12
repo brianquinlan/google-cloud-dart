@@ -221,17 +221,13 @@ Details:
     tags: 'google-cloud',
     timeout: const Timeout(Duration(minutes: 2)),
     () {
-      late CloudRunner runner;
+      final runner = CloudRunner(
+        'pkgs/google_cloud_shelf/test/logging_server.dart',
+      );
 
-      setUpAll(() async {
-        runner = await CloudRunner.start(
-          'pkgs/google_cloud_shelf/test/logging_server.dart',
-        );
-      });
+      setUpAll(runner.start);
 
-      tearDownAll(() async {
-        await runner.stop();
-      });
+      tearDownAll(runner.stop);
 
       test('print', () async {
         final uniqueId = 'print: ${randomAlphaNumString(20)}';
