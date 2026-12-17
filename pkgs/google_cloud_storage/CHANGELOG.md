@@ -4,7 +4,7 @@
 * Require `googleapis_auth: ^2.3.5`.
 * `uploadObjectFromSink` fails with a `ServiceException` if the server does not
   return an upload session URL, or if that URL or the `Location` of a `308`
-  response has a different origin than the request.
+  response is not a valid URL on the same origin as the request.
 * `uploadObjectFromSink` fails with a `ServiceException` instead of looping
   when a `308` response does not acknowledge any new bytes.
 * `downloadObject` requests the object content from

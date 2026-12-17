@@ -52,12 +52,18 @@ int? _parseRange(String? rangeHeader) {
   return null;
 }
 
-/// The URL that [location] refers to, or `null` if that URL does not have the
-/// same scheme, host and port as [requestUrl].
+/// The URL that [location] refers to, or `null` if [location] is empty, has
+/// user information, or does not have the same scheme, host and port as
+/// [requestUrl].
 ///
 /// [location] is the `Location` header of a response to a request for
-/// [requestUrl].
+/// [requestUrl]. The response is not trusted to come from Google Cloud Storage.
+/// For example, a proxy or the server at a custom `apiEndpoint` could have sent
+/// it.
 Uri? _sameOriginLocation(Uri requestUrl, String location) {
+  // An empty reference would resolve to [requestUrl] itself.
+  if (location.trim().isEmpty) return null;
+
   final Uri url;
   try {
     // A `Location` header can be a relative reference, which is resolved
@@ -68,6 +74,11 @@ Uri? _sameOriginLocation(Uri requestUrl, String location) {
   } on FormatException {
     return null;
   }
+  // RFC 9110 says to treat user information in a URL from an untrusted source
+  // as an error.
+  //
+  // See https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.4
+  if (url.userInfo.isNotEmpty) return null;
   if (url.scheme != requestUrl.scheme ||
       url.host != requestUrl.host ||
       url.port != requestUrl.port) {
@@ -76,8 +87,8 @@ Uri? _sameOriginLocation(Uri requestUrl, String location) {
   return url;
 }
 
-/// Whether [response], a 308 response to a request for [sessionUri], is a
-/// redirect to another origin.
+/// Whether [response], a 308 response to a request for [sessionUri], has a
+/// `Location` header that [_sameOriginLocation] does not accept.
 ///
 /// Google Cloud Storage uses 308 to mean "Resume Incomplete", but a server
 /// between the client and Google Cloud Storage can use 308 to mean "Permanent

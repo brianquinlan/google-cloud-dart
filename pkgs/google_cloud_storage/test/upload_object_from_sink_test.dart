@@ -815,6 +815,58 @@ void main() {
       await expectLater(sink.close, throwsA(isA<ServiceException>()));
     });
 
+    for (final location in [
+      'http://storage.googleapis.com/upload-session',
+      'https://other.example/upload-session',
+      '//other.example/upload-session',
+      'https://user:password@storage.googleapis.com/upload-session',
+      'https://[malformed',
+      '',
+    ]) {
+      test('fails if the session location is "$location"', () async {
+        final requests = <http.Request>[];
+        final mockClient = MockClient((request) async {
+          requests.add(request);
+          return http.Response('', 200, headers: {'location': location});
+        });
+
+        final storage = Storage(client: mockClient, projectId: 'fake project');
+        addTearDown(storage.close);
+
+        final sink = storage.uploadObjectFromSink('bucket', 'object')
+          ..add([1, 2, 3]);
+
+        await expectLater(sink.close, throwsA(isA<ServiceException>()));
+        expect(requests.map((request) => request.method), ['POST']);
+      });
+    }
+
+    test('accepts a session location with the default port', () async {
+      final requests = <http.Request>[];
+      final mockClient = MockClient((request) async {
+        requests.add(request);
+        if (request.method == 'POST') {
+          return http.Response(
+            '',
+            200,
+            headers: {
+              'location': 'https://storage.googleapis.com:443/upload-session',
+            },
+          );
+        }
+        return http.Response('{}', 200);
+      });
+
+      final storage = Storage(client: mockClient, projectId: 'fake project');
+      addTearDown(storage.close);
+
+      final sink = storage.uploadObjectFromSink('bucket', 'object')
+        ..add([1, 2, 3]);
+      await sink.close();
+
+      expect(requests.map((request) => request.method), ['POST', 'PUT']);
+    });
+
     test('sends client headers', () async {
       final actualRequests = <http.Request>[];
       final mockClient = MockClient((request) async {
