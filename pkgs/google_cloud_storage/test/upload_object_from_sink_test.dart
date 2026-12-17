@@ -867,6 +867,75 @@ void main() {
       expect(requests.map((request) => request.method), ['POST', 'PUT']);
     });
 
+    test('accepts a relative session location', () async {
+      final requests = <http.Request>[];
+      final mockClient = MockClient((request) async {
+        requests.add(request);
+        if (request.method == 'POST') {
+          return http.Response(
+            '',
+            200,
+            headers: {'location': '/upload-session?upload_id=1'},
+          );
+        }
+        return http.Response('{}', 200);
+      });
+
+      final storage = Storage(client: mockClient, projectId: 'fake project');
+      addTearDown(storage.close);
+
+      final sink = storage.uploadObjectFromSink('bucket', 'object')
+        ..add([1, 2, 3]);
+      await sink.close();
+
+      expect(requests.last.method, 'PUT');
+      expect(
+        requests.last.url,
+        Uri.https('storage.googleapis.com', '/upload-session', {
+          'upload_id': '1',
+        }),
+      );
+    });
+
+    test('does not include the body of a 308 redirect in the '
+        'exception', () async {
+      final mockClient = MockClient((request) async {
+        if (request.method == 'POST') {
+          return http.Response(
+            '',
+            200,
+            headers: {
+              'location': 'https://storage.googleapis.com/upload-session',
+            },
+          );
+        }
+        return http.Response(
+          'Moved to https://other.example/elsewhere',
+          308,
+          headers: {'location': 'https://other.example/elsewhere'},
+        );
+      });
+
+      final storage = Storage(client: mockClient, projectId: 'fake project');
+      addTearDown(storage.close);
+
+      final sink = storage.uploadObjectFromSink('bucket', 'object')
+        ..add([1, 2, 3]);
+
+      await expectLater(
+        sink.close,
+        throwsA(
+          isA<ServiceException>()
+              .having((e) => e.statusCode, 'statusCode', 308)
+              .having(
+                (e) => e.toString(),
+                'toString()',
+                isNot(contains('other.example')),
+              ),
+        ),
+      );
+    });
+
     test('sends client headers', () async {
       final actualRequests = <http.Request>[];
       final mockClient = MockClient((request) async {

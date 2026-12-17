@@ -52,52 +52,54 @@ int? _parseRange(String? rangeHeader) {
   return null;
 }
 
-/// The URL that [location] refers to, or `null` if [location] is empty, has
-/// user information, or does not have the same scheme, host and port as
-/// [requestUrl].
+/// The URL in the `Location` header of [response], or `null` if [response] has
+/// no `Location` header.
 ///
-/// [location] is the `Location` header of a response to a request for
-/// [requestUrl]. The response is not trusted to come from Google Cloud Storage.
-/// For example, a proxy or the server at a custom `apiEndpoint` could have sent
-/// it.
-Uri? _sameOriginLocation(Uri requestUrl, String location) {
-  // An empty reference would resolve to [requestUrl] itself.
-  if (location.trim().isEmpty) return null;
+/// Throws a [ServiceException] if the header is empty, has user information,
+/// or does not have the same scheme, host and port as [requestUrl], which is
+/// the URL of the request that [response] answers.
+///
+/// [response] is not trusted to come from Google Cloud Storage. For example, a
+/// proxy or the server at a custom `apiEndpoint` could have sent it. The
+/// requests of a resumable upload carry credentials and the object data, so
+/// they are only sent to the origin that the upload session was started at.
+///
+/// A 308 response is checked as well as the response that starts the upload
+/// session. Google Cloud Storage uses 308 to mean "Resume Incomplete", but a
+/// server between the client and Google Cloud Storage can use 308 to mean
+/// "Permanent Redirect".
+Uri? _checkLocation(http.Response response, Uri requestUrl) {
+  final location = response.headers['location'];
+  if (location == null) return null;
 
-  final Uri url;
-  try {
-    // A `Location` header can be a relative reference, which is resolved
-    // against the URL of the request.
-    //
-    // See https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.2
-    url = requestUrl.resolve(location);
-  } on FormatException {
-    return null;
-  }
+  // An empty reference would resolve to [requestUrl] itself.
+  final reference = location.trim().isEmpty ? null : Uri.tryParse(location);
+
+  // A `Location` header can be a relative reference, which is resolved against
+  // the URL of the request.
+  //
+  // See https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.2
+  final url = reference == null ? null : requestUrl.resolveUri(reference);
+
   // RFC 9110 says to treat user information in a URL from an untrusted source
   // as an error.
   //
   // See https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.4
-  if (url.userInfo.isNotEmpty) return null;
-  if (url.scheme != requestUrl.scheme ||
+  if (url == null ||
+      url.userInfo.isNotEmpty ||
+      url.scheme != requestUrl.scheme ||
       url.host != requestUrl.host ||
       url.port != requestUrl.port) {
-    return null;
+    // The message does not include the header or the body of the response,
+    // which could contain the URL of another server.
+    throw ServiceException(
+      'the Location header of the response is invalid or has a different '
+      'origin than the request',
+      statusCode: response.statusCode,
+    );
   }
   return url;
 }
-
-/// Whether [response], a 308 response to a request for [sessionUri], has a
-/// `Location` header that [_sameOriginLocation] does not accept.
-///
-/// Google Cloud Storage uses 308 to mean "Resume Incomplete", but a server
-/// between the client and Google Cloud Storage can use 308 to mean "Permanent
-/// Redirect".
-bool _isRedirectToOtherOrigin(http.Response response, Uri sessionUri) =>
-    switch (response.headers['location']) {
-      final location? => _sameOriginLocation(sessionUri, location) == null,
-      null => false,
-    };
 
 /// A sink that can be used to upload an object using a resumable upload.
 class ResumableUploadSink implements StreamSink<List<int>> {
@@ -138,20 +140,10 @@ class ResumableUploadSink implements StreamSink<List<int>> {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw ServiceException.fromHttpResponse(response, response.body);
     }
-    final location = response.headers['location'];
-    if (location == null) {
+    final sessionUri = _checkLocation(response, _startUrl);
+    if (sessionUri == null) {
       throw ServiceException(
         'the response that started the upload session has no Location header',
-        statusCode: response.statusCode,
-      );
-    }
-    final sessionUri = _sameOriginLocation(_startUrl, location);
-    if (sessionUri == null) {
-      // The requests that upload the object data carry credentials, so they
-      // are only sent to the origin that the upload session was started at.
-      throw ServiceException(
-        'the upload session URL has a different origin than the request that '
-        'started the upload session',
         statusCode: response.statusCode,
       );
     }
@@ -193,8 +185,8 @@ class ResumableUploadSink implements StreamSink<List<int>> {
         );
         if (statusRes.statusCode == 200 || statusRes.statusCode == 201) {
           return statusRes;
-        } else if (statusRes.statusCode == 308 &&
-            !_isRedirectToOtherOrigin(statusRes, sessionUri)) {
+        } else if (statusRes.statusCode == 308) {
+          _checkLocation(statusRes, sessionUri);
           loopExpectedByte = _parseRange(statusRes.headers['range']) ?? 0;
         } else {
           throw ServiceException.fromHttpResponse(statusRes, statusRes.body);
@@ -266,8 +258,8 @@ class ResumableUploadSink implements StreamSink<List<int>> {
           await client.send(chunkRequest),
         );
 
-        if (res.statusCode == 308 &&
-            !_isRedirectToOtherOrigin(res, sessionUri)) {
+        if (res.statusCode == 308) {
+          _checkLocation(res, sessionUri);
           // A 308 response without a `Range` header means that Google Cloud
           // Storage has not persisted any bytes.
           //
