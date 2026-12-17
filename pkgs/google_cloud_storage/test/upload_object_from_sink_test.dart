@@ -864,7 +864,11 @@ void main() {
         ..add([1, 2, 3]);
       await sink.close();
 
-      expect(requests.map((request) => request.method), ['POST', 'PUT']);
+      expect(requests.last.method, 'PUT');
+      expect(
+        requests.last.url,
+        Uri.https('storage.googleapis.com', '/upload-session'),
+      );
     });
 
     test('accepts a relative session location', () async {

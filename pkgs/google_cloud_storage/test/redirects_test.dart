@@ -268,15 +268,17 @@ void main() {
         final servers = await _startServers(
           statusCode,
           onOriginRequest: (request, redirect) {
-            if (request.method == 'POST') {
+            if (request.method == 'PUT') {
+              // The request that uploads the chunk.
+              redirect();
+            } else {
+              // The request that starts the upload session.
               request.response
                 ..statusCode = HttpStatus.ok
                 ..headers.set(
                   HttpHeaders.locationHeader,
                   request.requestedUri.resolve('/upload/session').toString(),
                 );
-            } else {
-              redirect();
             }
           },
         );
@@ -315,15 +317,17 @@ void main() {
           final servers = await _startServers(
             statusCode,
             onOriginRequest: (request, redirect) {
-              if (request.method == 'POST') {
+              if (request.method == 'PUT') {
+                // The request that uploads the chunk.
+                redirect();
+              } else {
+                // The request that starts the upload session.
                 request.response
                   ..statusCode = HttpStatus.ok
                   ..headers.set(
                     HttpHeaders.locationHeader,
                     request.requestedUri.resolve('/upload/session').toString(),
                   );
-              } else {
-                redirect();
               }
             },
           );
@@ -363,22 +367,23 @@ void main() {
           final servers = await _startServers(
             statusCode,
             onOriginRequest: (request, redirect) {
-              if (request.method == 'POST') {
+              if (request.headers.value('content-range') == 'bytes */*') {
+                // The status check.
+                redirect();
+              } else if (request.method == 'PUT') {
+                // The request that uploads the chunk. A transient failure makes
+                // the retry perform a status check.
+                request.response
+                  ..statusCode = HttpStatus.serviceUnavailable
+                  ..write('Try again');
+              } else {
+                // The request that starts the upload session.
                 request.response
                   ..statusCode = HttpStatus.ok
                   ..headers.set(
                     HttpHeaders.locationHeader,
                     request.requestedUri.resolve('/upload/session').toString(),
                   );
-              } else if (request.headers.value('content-range') ==
-                  'bytes */*') {
-                redirect();
-              } else {
-                // Trigger a transient failure so the retry performs a status
-                // check.
-                request.response
-                  ..statusCode = HttpStatus.serviceUnavailable
-                  ..write('Try again');
               }
             },
           );
@@ -493,21 +498,22 @@ void main() {
     final servers = await _startServers(
       HttpStatus.permanentRedirect,
       onOriginRequest: (request, redirect) {
-        if (request.method == 'POST') {
+        if (request.method == 'PUT') {
+          // The request that uploads the chunk. Without the `Location`
+          // header, this response would mean that the chunk was uploaded.
+          request.response.headers.set(
+            HttpHeaders.rangeHeader,
+            'bytes=0-${chunkSize - 1}',
+          );
+          redirect();
+        } else {
+          // The request that starts the upload session.
           request.response
             ..statusCode = HttpStatus.ok
             ..headers.set(
               HttpHeaders.locationHeader,
               request.requestedUri.resolve('/upload/session').toString(),
             );
-        } else {
-          // Without the `Location` header, this response would mean that the
-          // chunk was uploaded.
-          request.response.headers.set(
-            HttpHeaders.rangeHeader,
-            'bytes=0-${chunkSize - 1}',
-          );
-          redirect();
         }
       },
     );
@@ -545,18 +551,20 @@ void main() {
     final servers = await _startServers(
       HttpStatus.permanentRedirect,
       onOriginRequest: (request, redirect) {
-        if (request.method == 'POST') {
+        if (request.method == 'PUT') {
+          // The request that uploads the chunk. Without the `Location`
+          // header, this response would mean that the first byte of the chunk
+          // was uploaded.
+          request.response.headers.set(HttpHeaders.rangeHeader, 'bytes=0-0');
+          redirect();
+        } else {
+          // The request that starts the upload session.
           request.response
             ..statusCode = HttpStatus.ok
             ..headers.set(
               HttpHeaders.locationHeader,
               request.requestedUri.resolve('/upload/session').toString(),
             );
-        } else {
-          // Without the `Location` header, this response would mean that the
-          // first byte of the chunk was uploaded.
-          request.response.headers.set(HttpHeaders.rangeHeader, 'bytes=0-0');
-          redirect();
         }
       },
     );
@@ -740,5 +748,36 @@ void main() {
       ),
     );
     expect(server.puts, 2);
+  });
+
+  test('resumable upload fails on a 308 for a final request whose data is '
+      'acknowledged', () async {
+    final data = utf8.encode('secret payload');
+    final server = await _startUploadServer(
+      (request) => request.response
+        ..statusCode = HttpStatus.permanentRedirect
+        ..headers.set(HttpHeaders.rangeHeader, 'bytes=0-${data.length - 1}'),
+    );
+
+    final storage = Storage(
+      projectId: 'test-project',
+      apiEndpoint: server.authority,
+      useAuthWithCustomEndpoint: false,
+    );
+    addTearDown(storage.close);
+
+    final sink = storage.uploadObjectFromSink(
+      'my-bucket',
+      'my-object',
+      retry: fastTransientRetry,
+    )..add(data);
+
+    await expectLater(
+      sink.close,
+      throwsA(
+        isA<ServiceException>().having((e) => e.statusCode, 'statusCode', 308),
+      ),
+    );
+    expect(server.puts, 1);
   });
 }

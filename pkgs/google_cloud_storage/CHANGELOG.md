@@ -7,6 +7,9 @@
   response is not a valid URL on the same origin as the request.
 * `uploadObjectFromSink` fails with a `ServiceException` instead of looping
   when a `308` response does not acknowledge any new bytes.
+* `uploadObjectFromSink` fails with a `ServiceException` instead of a
+  `StateError` when the server acknowledges every byte but answers the request
+  that completes the upload with a `308`.
 * `downloadObject` requests the object content from
   `/download/storage/v1/...`.
 

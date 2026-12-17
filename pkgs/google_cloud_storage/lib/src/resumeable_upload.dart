@@ -55,9 +55,9 @@ int? _parseRange(String? rangeHeader) {
 /// The URL in the `Location` header of [response], or `null` if [response] has
 /// no `Location` header.
 ///
-/// Throws a [ServiceException] if the header is empty, has user information,
-/// or does not have the same scheme, host and port as [requestUrl], which is
-/// the URL of the request that [response] answers.
+/// Throws a [ServiceException] if the header is empty, is not a valid URL, has
+/// user information, or does not have the same scheme, host and port as
+/// [requestUrl], which is the URL of the request that [response] answers.
 ///
 /// [response] is not trusted to come from Google Cloud Storage. For example, a
 /// proxy or the server at a custom `apiEndpoint` could have sent it. The
@@ -271,18 +271,22 @@ class ResumableUploadSink implements StreamSink<List<int>> {
               '($newEnd).',
             );
           }
-          if (!isLast && acknowledged == newEnd) return res;
+          if (acknowledged == newEnd) {
+            if (!isLast) return res;
+            // The request completes the upload, so the response to it should
+            // be the metadata of the object.
+            throw ServiceException(
+              'the server acknowledged every byte but did not complete the '
+              'upload',
+              statusCode: res.statusCode,
+            );
+          }
           if (acknowledged <= loopExpectedByte) {
             // Sending the same bytes again would loop for as long as the
             // server gives the same answer.
             throw ServiceException(
               'the server did not acknowledge any new bytes',
               statusCode: res.statusCode,
-            );
-          }
-          if (acknowledged == newEnd) {
-            throw StateError(
-              'Server returned 308 but all bytes were sent and acknowledged.',
             );
           }
           loopExpectedByte = acknowledged;
