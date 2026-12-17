@@ -221,12 +221,7 @@ void main() {
     });
   }
 
-  // 308 is not in this list because a resumable upload session answers a chunk
-  // or a status check that does not complete the upload with "308 Resume
-  // Incomplete". The last test in this file covers 308.
-  //
-  // See https://docs.cloud.google.com/storage/docs/performing-resumable-uploads#chunked-upload
-  for (final statusCode in [301, 302, 303, 307]) {
+  for (final statusCode in [301, 302, 303, 307, 308]) {
     group('HTTP $statusCode redirect during resumable upload', () {
       test('chunk PUT does not follow redirect', () async {
         final servers = await _startServers(
@@ -260,6 +255,51 @@ void main() {
 
         await expectLater(
           sink.close,
+          throwsA(
+            isA<ServiceException>()
+                .having((e) => e.statusCode, 'statusCode', statusCode)
+                .having(
+                  (e) => e.toString(),
+                  'toString()',
+                  isNot(contains(servers.targetUrl.toString())),
+                ),
+          ),
+        );
+        expect(servers.redirects, 1);
+      });
+
+      test('addStream chunk PUT does not follow redirect', () async {
+        final servers = await _startServers(
+          statusCode,
+          onOriginRequest: (request, redirect) {
+            if (request.method == 'POST') {
+              request.response
+                ..statusCode = HttpStatus.ok
+                ..headers.set(
+                  HttpHeaders.locationHeader,
+                  request.requestedUri.resolve('/upload/session').toString(),
+                );
+            } else {
+              redirect();
+            }
+          },
+        );
+
+        final storage = Storage(
+          projectId: 'test-project',
+          apiEndpoint: servers.originAuthority,
+          useAuthWithCustomEndpoint: false,
+        );
+        addTearDown(storage.close);
+
+        final sink = storage.uploadObjectFromSink(
+          'my-bucket',
+          'my-object',
+          retry: fastTransientRetry,
+        );
+
+        await expectLater(
+          sink.addStream(Stream.value(Uint8List(256 * 1024))),
           throwsA(
             isA<ServiceException>()
                 .having((e) => e.statusCode, 'statusCode', statusCode)
@@ -376,5 +416,178 @@ void main() {
 
     expect(metadata.name, 'my-object');
     expect(putCount, 2);
+  });
+
+  test(
+    'resumable upload does not use a session URL on another origin',
+    () async {
+      // The origin server answers the request that starts the upload session
+      // with a 200 and a `Location` header that points to the target server.
+      final servers = await _startServers(HttpStatus.ok);
+
+      final storage = Storage(
+        projectId: 'test-project',
+        apiEndpoint: servers.originAuthority,
+        useAuthWithCustomEndpoint: false,
+      );
+      addTearDown(storage.close);
+
+      final sink = storage.uploadObjectFromSink(
+        'my-bucket',
+        'my-object',
+        retry: fastTransientRetry,
+      )..add(utf8.encode('secret payload'));
+
+      await expectLater(
+        sink.close,
+        throwsA(
+          isA<ServiceException>().having(
+            (e) => e.toString(),
+            'toString()',
+            isNot(contains(servers.targetUrl.toString())),
+          ),
+        ),
+      );
+      expect(servers.redirects, 1);
+    },
+  );
+
+  test('resumable upload fails on a 308 without a Range header', () async {
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(origin.close);
+    final sessionUrl = Uri.http(
+      '${origin.address.address}:${origin.port}',
+      '/upload/session',
+    );
+    var putCount = 0;
+    origin.listen((request) async {
+      await request.drain<void>();
+      if (request.method == 'POST') {
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.set(HttpHeaders.locationHeader, sessionUrl.toString());
+      } else {
+        putCount++;
+        request.response.statusCode = HttpStatus.permanentRedirect;
+      }
+      await request.response.close();
+    });
+
+    final storage = Storage(
+      projectId: 'test-project',
+      apiEndpoint: '${origin.address.address}:${origin.port}',
+      useAuthWithCustomEndpoint: false,
+    );
+    addTearDown(storage.close);
+
+    final sink = storage.uploadObjectFromSink(
+      'my-bucket',
+      'my-object',
+      retry: fastTransientRetry,
+    )..add(utf8.encode('secret payload'));
+
+    await expectLater(
+      sink.close,
+      throwsA(
+        isA<ServiceException>().having((e) => e.statusCode, 'statusCode', 308),
+      ),
+    );
+    expect(putCount, 1);
+  });
+
+  test('resumable upload fails on a 308 that acknowledges no new '
+      'bytes', () async {
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(origin.close);
+    final sessionUrl = Uri.http(
+      '${origin.address.address}:${origin.port}',
+      '/upload/session',
+    );
+    const chunkSize = 256 * 1024;
+    var putCount = 0;
+    origin.listen((request) async {
+      await request.drain<void>();
+      if (request.method == 'POST') {
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.set(HttpHeaders.locationHeader, sessionUrl.toString());
+      } else {
+        // Acknowledge the first chunk and nothing after it.
+        putCount++;
+        request.response
+          ..statusCode = HttpStatus.permanentRedirect
+          ..headers.set(HttpHeaders.rangeHeader, 'bytes=0-${chunkSize - 1}');
+      }
+      await request.response.close();
+    });
+
+    final storage = Storage(
+      projectId: 'test-project',
+      apiEndpoint: '${origin.address.address}:${origin.port}',
+      useAuthWithCustomEndpoint: false,
+    );
+    addTearDown(storage.close);
+
+    final sink = storage.uploadObjectFromSink(
+      'my-bucket',
+      'my-object',
+      retry: fastTransientRetry,
+    );
+
+    await expectLater(
+      sink.addStream(
+        Stream.fromIterable([Uint8List(chunkSize), Uint8List(chunkSize)]),
+      ),
+      throwsA(
+        isA<ServiceException>().having((e) => e.statusCode, 'statusCode', 308),
+      ),
+    );
+    expect(putCount, 2);
+  });
+
+  test('resumable upload fails on a 308 for a final request with no '
+      'data', () async {
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(origin.close);
+    final sessionUrl = Uri.http(
+      '${origin.address.address}:${origin.port}',
+      '/upload/session',
+    );
+    var putCount = 0;
+    origin.listen((request) async {
+      await request.drain<void>();
+      if (request.method == 'POST') {
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.set(HttpHeaders.locationHeader, sessionUrl.toString());
+      } else {
+        putCount++;
+        request.response.statusCode = HttpStatus.permanentRedirect;
+      }
+      await request.response.close();
+    });
+
+    final storage = Storage(
+      projectId: 'test-project',
+      apiEndpoint: '${origin.address.address}:${origin.port}',
+      useAuthWithCustomEndpoint: false,
+    );
+    addTearDown(storage.close);
+
+    // Closing a sink that has no data sends a single request that completes
+    // the upload of a zero-length object.
+    final sink = storage.uploadObjectFromSink(
+      'my-bucket',
+      'my-object',
+      retry: fastTransientRetry,
+    );
+
+    await expectLater(
+      sink.close,
+      throwsA(
+        isA<ServiceException>().having((e) => e.statusCode, 'statusCode', 308),
+      ),
+    );
+    expect(putCount, 1);
   });
 }

@@ -52,12 +52,51 @@ int? _parseRange(String? rangeHeader) {
   return null;
 }
 
+/// The URL that [location] refers to, or `null` if that URL does not have the
+/// same scheme, host and port as [requestUrl].
+///
+/// [location] is the `Location` header of a response to a request for
+/// [requestUrl].
+Uri? _sameOriginLocation(Uri requestUrl, String location) {
+  final Uri url;
+  try {
+    // A `Location` header can be a relative reference, which is resolved
+    // against the URL of the request.
+    //
+    // See https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.2
+    url = requestUrl.resolve(location);
+  } on FormatException {
+    return null;
+  }
+  if (url.scheme != requestUrl.scheme ||
+      url.host != requestUrl.host ||
+      url.port != requestUrl.port) {
+    return null;
+  }
+  return url;
+}
+
+/// Whether [response], a 308 response to a request for [sessionUri], is a
+/// redirect to another origin.
+///
+/// Google Cloud Storage uses 308 to mean "Resume Incomplete", but a server
+/// between the client and Google Cloud Storage can use 308 to mean "Permanent
+/// Redirect".
+bool _isRedirectToOtherOrigin(http.Response response, Uri sessionUri) =>
+    switch (response.headers['location']) {
+      final location? => _sameOriginLocation(sessionUri, location) == null,
+      null => false,
+    };
+
 /// A sink that can be used to upload an object using a resumable upload.
 class ResumableUploadSink implements StreamSink<List<int>> {
   bool _isClosing = false;
   bool _isAddStream = false;
   final _closedCompleter = Completer<ObjectMetadata>();
   final FutureOr<http.Client> _client;
+
+  // The URL of the request that starts the upload session.
+  final Uri _startUrl;
   final RetryRunner _retry;
   final FutureOr<Map<String, String>>? _headers;
 
@@ -89,8 +128,23 @@ class ResumableUploadSink implements StreamSink<List<int>> {
       throw ServiceException.fromHttpResponse(response, response.body);
     }
     final location = response.headers['location'];
-    if (location == null) throw Exception('No location header');
-    return Uri.parse(location);
+    if (location == null) {
+      throw ServiceException(
+        'the response that started the upload session has no Location header',
+        statusCode: response.statusCode,
+      );
+    }
+    final sessionUri = _sameOriginLocation(_startUrl, location);
+    if (sessionUri == null) {
+      // The requests that upload the object data carry credentials, so they
+      // are only sent to the origin that the upload session was started at.
+      throw ServiceException(
+        'the upload session URL has a different origin than the request that '
+        'started the upload session',
+        statusCode: response.statusCode,
+      );
+    }
+    return sessionUri;
   }
 
   void _addToBuffer(List<int> data) {
@@ -113,36 +167,31 @@ class ResumableUploadSink implements StreamSink<List<int>> {
     var needsStatusCheck = false;
 
     return await _retry.run(() async {
-      var checkStatus = needsStatusCheck;
+      if (needsStatusCheck) {
+        // From https://docs.cloud.google.com/storage/docs/performing-resumable-uploads#resume-upload
+        // > If an upload request is terminated before receiving a response,
+        // > or if you receive a 503 or 500 response, then you need to resume
+        // > the interrupted upload from where it left off.
+        //
+        // See https://docs.cloud.google.com/storage/docs/performing-resumable-uploads#status-check
+        final statusRequest = http.Request('PUT', sessionUri)
+          ..followRedirects = false
+          ..headers.addAll({'Content-Range': 'bytes */*', ...?resolvedHeaders});
+        final statusRes = await http.Response.fromStream(
+          await client.send(statusRequest),
+        );
+        if (statusRes.statusCode == 200 || statusRes.statusCode == 201) {
+          return statusRes;
+        } else if (statusRes.statusCode == 308 &&
+            !_isRedirectToOtherOrigin(statusRes, sessionUri)) {
+          loopExpectedByte = _parseRange(statusRes.headers['range']) ?? 0;
+        } else {
+          throw ServiceException.fromHttpResponse(statusRes, statusRes.body);
+        }
+      }
       needsStatusCheck = true;
 
       while (true) {
-        if (checkStatus) {
-          // From https://docs.cloud.google.com/storage/docs/performing-resumable-uploads#resume-upload
-          // > If an upload request is terminated before receiving a response,
-          // > or if you receive a 503 or 500 response, then you need to resume
-          // > the interrupted upload from where it left off.
-          //
-          // See https://docs.cloud.google.com/storage/docs/performing-resumable-uploads#status-check
-          checkStatus = false;
-          final statusRequest = http.Request('PUT', sessionUri)
-            ..followRedirects = false
-            ..headers.addAll({
-              'Content-Range': 'bytes */*',
-              ...?resolvedHeaders,
-            });
-          final statusRes = await http.Response.fromStream(
-            await client.send(statusRequest),
-          );
-          if (statusRes.statusCode == 200 || statusRes.statusCode == 201) {
-            return statusRes;
-          } else if (statusRes.statusCode == 308) {
-            loopExpectedByte = _parseRange(statusRes.headers['range']) ?? 0;
-          } else {
-            throw ServiceException.fromHttpResponse(statusRes, statusRes.body);
-          }
-        }
-
         if (loopExpectedByte < _nextExpectedByte) {
           throw StateError(
             'The server has acknowledged fewer bytes ($loopExpectedByte) '
@@ -206,26 +255,34 @@ class ResumableUploadSink implements StreamSink<List<int>> {
           await client.send(chunkRequest),
         );
 
-        if (res.statusCode == 308) {
-          final parsed = _parseRange(res.headers['range']);
-          if (parsed == null) {
-            // Range header was missing from the 308 response.
-            // We must do a status check to verify the true state of the upload.
-            checkStatus = true;
-            continue;
-          }
-          if (parsed > newEnd) {
+        if (res.statusCode == 308 &&
+            !_isRedirectToOtherOrigin(res, sessionUri)) {
+          // A 308 response without a `Range` header means that Google Cloud
+          // Storage has not persisted any bytes.
+          //
+          // See https://docs.cloud.google.com/storage/docs/performing-resumable-uploads#status-check
+          final acknowledged = _parseRange(res.headers['range']) ?? 0;
+          if (acknowledged > newEnd) {
             throw StateError(
-              'Server acknowledged more bytes ($parsed) than sent ($newEnd).',
+              'Server acknowledged more bytes ($acknowledged) than sent '
+              '($newEnd).',
             );
           }
-          if (isLast && parsed == newEnd) {
+          if (!isLast && acknowledged == newEnd) return res;
+          if (acknowledged <= loopExpectedByte) {
+            // Sending the same bytes again would loop for as long as the
+            // server gives the same answer.
+            throw ServiceException(
+              'the server did not acknowledge any new bytes',
+              statusCode: res.statusCode,
+            );
+          }
+          if (acknowledged == newEnd) {
             throw StateError(
               'Server returned 308 but all bytes were sent and acknowledged.',
             );
           }
-          loopExpectedByte = parsed;
-          if (parsed == newEnd) return res;
+          loopExpectedByte = acknowledged;
         } else if (res.statusCode >= 200 && res.statusCode < 300) {
           return res;
         } else {
@@ -250,6 +307,7 @@ class ResumableUploadSink implements StreamSink<List<int>> {
 
   ResumableUploadSink._(
     this._client,
+    this._startUrl,
     this._locationResponse,
     this._retry, {
     FutureOr<Map<String, String>>? headers,
@@ -378,5 +436,11 @@ ResumableUploadSink uploadFileStream(
     return res;
   });
 
-  return ResumableUploadSink._(client, response, chunkRetry, headers: headers);
+  return ResumableUploadSink._(
+    client,
+    url,
+    response,
+    chunkRetry,
+    headers: headers,
+  );
 }

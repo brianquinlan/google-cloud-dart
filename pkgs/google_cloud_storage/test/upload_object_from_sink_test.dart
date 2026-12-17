@@ -551,7 +551,9 @@ void main() {
               (request) async => http.Response(
                 '',
                 200,
-                headers: {'location': 'http://example.com/location'},
+                headers: {
+                  'location': 'https://storage.googleapis.com/upload-session',
+                },
               ),
             ),
             // First close fails. Throw a StateError to avoid triggering retry
@@ -603,7 +605,9 @@ void main() {
               (request) async => http.Response(
                 '',
                 200,
-                headers: {'location': 'http://example.com/location'},
+                headers: {
+                  'location': 'https://storage.googleapis.com/upload-session',
+                },
               ),
             ),
             // First chunk upload works.
@@ -664,7 +668,9 @@ void main() {
               (request) async => http.Response(
                 '',
                 200,
-                headers: {'location': 'http://example.com/location'},
+                headers: {
+                  'location': 'https://storage.googleapis.com/upload-session',
+                },
               ),
             ),
             // First chunk (256K) upload works.
@@ -733,7 +739,9 @@ void main() {
                 (request) async => http.Response(
                   '',
                   200,
-                  headers: {'location': 'http://example.com/location'},
+                  headers: {
+                    'location': 'https://storage.googleapis.com/upload-session',
+                  },
                 ),
               ),
               // First chunk (256K) upload works, but only acknowledges 100K.
@@ -793,6 +801,19 @@ void main() {
         expect(responses, isEmpty);
       },
     );
+
+    test('fails if the response that starts the session has no '
+        'location', () async {
+      final mockClient = MockClient((request) async => http.Response('', 200));
+
+      final storage = Storage(client: mockClient, projectId: 'fake project');
+      addTearDown(storage.close);
+
+      final sink = storage.uploadObjectFromSink('bucket', 'object')
+        ..add([1, 2, 3]);
+
+      await expectLater(sink.close, throwsA(isA<ServiceException>()));
+    });
 
     test('sends client headers', () async {
       final actualRequests = <http.Request>[];

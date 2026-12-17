@@ -2,6 +2,13 @@
 
 * Disable automatic HTTP redirects on all Storage requests.
 * Require `googleapis_auth: ^2.3.5`.
+* `uploadObjectFromSink` fails with a `ServiceException` if the server does not
+  return an upload session URL, or if that URL or the `Location` of a `308`
+  response has a different origin than the request.
+* `uploadObjectFromSink` fails with a `ServiceException` instead of looping
+  when a `308` response does not acknowledge any new bytes.
+* `downloadObject` requests the object content from
+  `/download/storage/v1/...`.
 
 ## 0.7.0
 

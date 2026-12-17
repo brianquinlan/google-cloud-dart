@@ -841,7 +841,12 @@ final class Storage {
     return downloadFile(
       await _httpClient,
       _requestUrl(
-        ['storage', 'v1', 'b', bucket, 'o', object],
+        // Object content is requested from the "/download" path. A request for
+        // it without that prefix can be answered with a redirect to the
+        // "/download" path, and redirects are not followed.
+        //
+        // See https://docs.cloud.google.com/storage/docs/json_api/v1/status-codes#303_See_Other
+        ['download', 'storage', 'v1', 'b', bucket, 'o', object],
         {
           'alt': 'media',
           'generation': ?generation?.toString(),
